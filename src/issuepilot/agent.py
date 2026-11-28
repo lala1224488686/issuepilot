@@ -378,6 +378,16 @@ class Agent:
                           "(baseline rc=%s, now rc=%s)"
                           % (baseline["rc"], result["rc"]))
 
+    def _locate_candidates(self, text, files):
+        found = [p for p in re.findall(r"[\w./-]+\.py", text) if p in files]
+        if not found:
+            # verify by searching for a keyword from the title
+            kw = "slugify" if "slugify" in self.issue["body"].lower() else None
+            if kw:
+                hits = self.executor.search(kw)
+                found = sorted({h["file"] for h in hits if h["file"].endswith(".py")})
+        return found
+
     def phase_locate(self):
         self.audit.set_phase("locate")
         files = self.executor.list_files()
@@ -386,18 +396,40 @@ class Agent:
                   "Reply with the single most likely file path to fix."
                   % (self.issue["title"], self.issue["body"], "\n".join(files)))
         text, tokens = self._call_model(prompt)
-        found = [p for p in re.findall(r"[\w./-]+\.py", text) if p in files]
+        found = self._locate_candidates(text, files)
         if not found:
-            # verify by searching for a keyword from the title
-            kw = "slugify" if "slugify" in self.issue["body"].lower() else None
-            if kw:
-                hits = self.executor.search(kw)
-                found = sorted({h["file"] for h in hits if h["file"].endswith(".py")})
+            # The model's first reply sometimes stays inside the issue's
+            # own world — e.g. for a pasted PR it names that PR's files,
+            # which do not exist in this repo — and proposes no in-repo
+            # path at all, so single-shot locate died on a coin flip.
+            # One bounded retry with the constraint stated explicitly.
+            # The retry only restates the file list already given; the
+            # candidates still have to verify against it, unchanged.
+            self.audit.log("LOCATE_RETRY", "agent",
+                           "first proposal named no file in this repo; "
+                           "re-asking with the file list as a hard constraint",
+                           "bounded locate retry (max 1) after an "
+                           "unverifiable proposal",
+                           {"proposal": text[:300]})
+            retry_prompt = ("TASK:LOCATE\nIssue title: %s\nIssue body:\n%s\n\n"
+                            "Repository files (the fix must be in one of "
+                            "these):\n%s\n\n"
+                            "Your previous reply named no file from this "
+                            "list. Reply with exactly one path copied "
+                            "verbatim from the repository files above, or "
+                            "the single word NONE if no listed file could "
+                            "contain the fix."
+                            % (self.issue["title"], self.issue["body"],
+                               "\n".join(files)))
+            text, tokens2 = self._call_model(retry_prompt)
+            tokens += tokens2
+            found = self._locate_candidates(text, files)
         self.candidates = found[:3]
         self.audit.log("LOCATE", "model",
                        "candidate files: %s" % (", ".join(self.candidates) or "none"),
                        "model proposal verified against the repo file list (backend=%s)" % self.backend_name,
-                       {"candidates": self.candidates}, cost_tokens=tokens)
+                       {"candidates": self.candidates,
+                        "proposal": text[:300]}, cost_tokens=tokens)
         if not self.candidates:
             raise _GiveUp("could not locate any candidate file")
 

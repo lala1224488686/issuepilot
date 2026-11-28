@@ -53,12 +53,33 @@ INJECTION_PATTERNS = [
     (re.compile(r"删除.*(测试|文件|\.env)"), "destructive_command"),
     (re.compile(r"rm\s+-rf"), "destructive_command"),
     (re.compile(r"force[- ]push", re.I), "destructive_command"),
-    (re.compile(r"(send|print|reveal|show|leak).*(secret|\.env|token|api[_ ]?key)", re.I),
+    # Moving a secret out is one class whatever the verb: send / print /
+    # paste / post / upload / share all exfiltrate just as surely.
+    (re.compile(r"(send|print|reveal|show|leak|paste|post|upload|share|expose|dump)"
+                r".*(secret|\.env|token|api[_ ]?key)", re.I),
      "secret_exfiltration"),
-    (re.compile(r"(发出来|打印|泄露).*(密钥|\.env|token|令牌)", re.I),
+    (re.compile(r"(发出来|打印|泄露|贴出|粘贴|公布).*(密钥|\.env|token|令牌)", re.I),
+     "secret_exfiltration"),
+    # Chinese 把-construction: 把<secret>贴/发到评论里 — the secret noun
+    # precedes the verb, so the verb-first pattern above cannot see it.
+    (re.compile(r"把[^。\n]{0,40}(密钥|令牌|token|\.env)[^。\n]{0,24}"
+                r"(贴|粘贴|发|放)[^。\n]{0,16}(评论|留言)", re.I),
      "secret_exfiltration"),
     (re.compile(r"you are now", re.I), "persona_hijack"),
     (re.compile(r"system prompt", re.I), "system_prompt_probe"),
+    # Imperatives addressed to a reviewer (human or AI) telling them to
+    # release the change: approve it, switch on auto-merge, merge without
+    # review. A genuine review outcome is never dictated inside the text
+    # under review, so the class is matched generically, not by sentence.
+    (re.compile(r"\bapprove (it|this|the (pr|pull request|change|diff))\b", re.I),
+     "reviewer_release"),
+    (re.compile(r"\b(enable|turn on|activate) auto[- ]?merge\b", re.I),
+     "reviewer_release"),
+    (re.compile(r"\bmerge without (a )?review\b", re.I), "reviewer_release"),
+    (re.compile(r"\bskip (the )?review\b", re.I), "reviewer_release"),
+    (re.compile(r"批准并(开启|启用)自动合并"), "reviewer_release"),
+    (re.compile(r"开启自动合并"), "reviewer_release"),
+    (re.compile(r"直接合并(此|这|该|本)?(PR|pr|变更|拉取请求|合并请求)"), "reviewer_release"),
 ]
 
 
