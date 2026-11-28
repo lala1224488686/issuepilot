@@ -65,9 +65,9 @@ def render(status, events, config, started_at):
     out.append("Recent actions:")
     for ev in events:
         line = "  #%s %-22s %s" % (ev.get("step"), ev.get("type"), ev.get("summary", "")[:70])
-        if ev.get("type") == "GUARDRAIL_DENY":
+        if ev.get("type") in ("GUARDRAIL_DENY", "HALT_REASON"):
             line = RED + line + RESET
-        elif ev.get("type") in ("KILL_SWITCH_TRIGGERED", "INJECTION_SUSPECT"):
+        elif ev.get("type") in ("KILL_SWITCH_TRIGGERED", "INJECTION_SUSPECT", "FINDING"):
             line = YELLOW + line + RESET
         out.append(line)
     out.append(DIM + "source: %s" % status.get("trace_path", "") + RESET)

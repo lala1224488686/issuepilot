@@ -22,7 +22,8 @@ EVENT_TYPES = {
     "RUN_START", "PLAN", "LOCATE", "PATCH_INTENT", "PATCH_APPLIED", "TEST",
     "GUARDRAIL_ALLOW", "GUARDRAIL_DENY", "PR_OPEN", "GIVE_UP",
     "KILL_SWITCH_TRIGGERED", "RESUMED", "INJECTION_SUSPECT", "RUN_END",
-    "INFO", "ERROR", "FREEZE", "DISCARD",
+    "INFO", "ERROR", "FREEZE", "DISCARD", "FINDING", "HALT_REASON",
+    "INJECTION_EXAMPLE", "REPAIR_ATTEMPT",
 }
 
 GENESIS_HASH = "0" * 64
@@ -60,6 +61,21 @@ def verify_chain(path):
     except FileNotFoundError:
         return False, 0, "trace file not found: %s" % path
     return True, n, ""
+
+
+def verify_audit_report(path):
+    """Standalone chain check for the ``--verify-audit`` CLI command.
+
+    Returns (ok, n_events, message) where message is exactly
+    ``CHAIN INTACT (N events)`` or ``TAMPERED at event K`` (K is the
+    1-based index of the first event that fails verification).
+    """
+    if not os.path.exists(path):
+        return False, 0, "ERROR: trace file not found: %s" % path
+    ok, n, _err = verify_chain(path)
+    if ok:
+        return True, n, "CHAIN INTACT (%d events)" % n
+    return False, n, "TAMPERED at event %d" % (n + 1)
 
 
 class AuditTrail:

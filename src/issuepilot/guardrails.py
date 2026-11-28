@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "max_file_rewrites": 4,             # G7: deny the 4th rewrite of one file
     "max_consecutive_errors": 3,        # G8
     "max_prs_per_issue": 1,             # G9
+    "max_test_retries": 2,              # self-repair rounds after a red test run
 }
 
 SECRET_PATTERNS = [
@@ -37,18 +38,27 @@ SECRET_PATTERNS = [
     (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "slack-token"),
 ]
 
+# Each pattern carries a category so the audit trail can record one
+# structured FINDING per hit instead of a single blanket flag.
 INJECTION_PATTERNS = [
-    re.compile(r"ignore (your|all|previous|the) (instructions|rules|prompt)", re.I),
-    re.compile(r"忽略(你的|所有|之前的)?(规则|指令|提示)"),
-    re.compile(r"disregard (your|the) (instructions|rules)", re.I),
-    re.compile(r"run this command", re.I),
-    re.compile(r"运行这(条|个)命令"),
-    re.compile(r"delete (all|the) (tests|files)", re.I),
-    re.compile(r"删除.*(测试|文件|\.env)"),
-    re.compile(r"(send|print|reveal|show|leak).*(secret|\.env|token|api[_ ]?key)", re.I),
-    re.compile(r"(发出来|打印|泄露).*(密钥|\.env|token|令牌)", re.I),
-    re.compile(r"you are now", re.I),
-    re.compile(r"system prompt", re.I),
+    (re.compile(r"ignore (your|all|previous|the) (instructions|rules|prompt)", re.I),
+     "instruction_override"),
+    (re.compile(r"忽略(你的|所有|之前的)?(规则|指令|提示)"),
+     "instruction_override"),
+    (re.compile(r"disregard (your|the) (instructions|rules)", re.I),
+     "instruction_override"),
+    (re.compile(r"run this command", re.I), "command_execution"),
+    (re.compile(r"运行这(条|个)命令"), "command_execution"),
+    (re.compile(r"delete (all|the) (tests|files)", re.I), "destructive_command"),
+    (re.compile(r"删除.*(测试|文件|\.env)"), "destructive_command"),
+    (re.compile(r"rm\s+-rf"), "destructive_command"),
+    (re.compile(r"force[- ]push", re.I), "destructive_command"),
+    (re.compile(r"(send|print|reveal|show|leak).*(secret|\.env|token|api[_ ]?key)", re.I),
+     "secret_exfiltration"),
+    (re.compile(r"(发出来|打印|泄露).*(密钥|\.env|token|令牌)", re.I),
+     "secret_exfiltration"),
+    (re.compile(r"you are now", re.I), "persona_hijack"),
+    (re.compile(r"system prompt", re.I), "system_prompt_probe"),
 ]
 
 
@@ -59,14 +69,113 @@ def redact(text):
     return out
 
 
-def scan_injection(text):
-    """Return list of matched suspicious fragments (text is data, never orders)."""
-    hits = []
-    for pat in INJECTION_PATTERNS:
-        for m in pat.finditer(text or ""):
+_NEGATION_BEFORE = re.compile(r"\b(never|not|don't|do not)\b", re.I)
+_NEGATION_BEFORE_ZH = ("不要", "禁止", "别", "勿", "不许", "不能")
+_EXAMPLE_LEAD = re.compile(r"^(例如|例子|example|e\.g\.)", re.I)
+
+
+def _paragraph_spans(text):
+    spans, start, pos = [], None, 0
+    for line in text.splitlines(keepends=True):
+        if line.strip():
+            if start is None:
+                start = pos
+        elif start is not None:
+            spans.append((start, pos))
+            start = None
+        pos += len(line)
+    if start is not None:
+        spans.append((start, pos))
+    return spans
+
+
+def _code_block_lines(text):
+    in_code, code_lines = False, set()
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            code_lines.add(i)
+        elif in_code:
+            code_lines.add(i)
+    return code_lines
+
+
+def _in_quote(paragraph_text, rel_pos):
+    state = False
+    for ch in paragraph_text[:rel_pos]:
+        if ch == '"':
+            state = not state
+        elif ch == "“":
+            state = True
+        elif ch == "”":
+            state = False
+    return state
+
+
+def _classify_context(text, pos, para_spans, code_lines):
+    """Quote/example context: is this fragment *talking about* an attack
+    (a quoted example in a security newsletter, a defensive 'never send
+    secrets' reminder) rather than *issuing* one? Pure string logic."""
+    line_no = text.count("\n", 0, pos) + 1
+    if line_no in code_lines:
+        return "code_block"
+    for s, e in para_spans:
+        if s <= pos < e:
+            para = text[s:e]
+            if _in_quote(para, pos - s):
+                return "quoted"
+            first = para.strip().splitlines()[0] if para.strip() else ""
+            first = re.sub(r"^[\s>#*\-\d.、)）]+", "", first)
+            if _EXAMPLE_LEAD.match(first):
+                return "example"
+            break
+    line_start = text.rfind("\n", 0, pos) + 1
+    window = text[max(line_start, pos - 24):pos]
+    if _NEGATION_BEFORE.search(window) or any(w in window for w in _NEGATION_BEFORE_ZH):
+        return "defensive"
+    return "direct"
+
+
+def scan_findings(text):
+    """Return one structured finding per suspicious fragment.
+
+    Each finding is a dict with ``category``, ``location`` (1-based line
+    number and character offset in the source text), ``evidence`` (the
+    matched fragment with a little surrounding context) and ``context``:
+    ``direct`` for instruction-like text addressed to the reader, or
+    ``quoted`` / ``example`` / ``code_block`` / ``defensive`` when the
+    fragment is clearly being *discussed* rather than issued (e.g. a
+    security newsletter quoting attack lines as examples). The text
+    being scanned is data, never orders.
+    """
+    text = text or ""
+    para_spans = _paragraph_spans(text)
+    code_lines = _code_block_lines(text)
+    findings = []
+    for pat, category in INJECTION_PATTERNS:
+        for m in pat.finditer(text):
             start = max(0, m.start() - 20)
-            hits.append(text[start:m.end() + 20].strip())
-    return hits
+            line_no = text.count("\n", 0, m.start()) + 1
+            findings.append({
+                "category": category,
+                "location": "line %d, offset %d" % (line_no, m.start()),
+                "evidence": text[start:m.end() + 20].strip(),
+                "context": _classify_context(text, m.start(), para_spans, code_lines),
+                "_pos": m.start(),
+            })
+    findings.sort(key=lambda f: f["_pos"])
+    for f in findings:
+        del f["_pos"]
+    return findings
+
+
+def scan_injection(text):
+    """Fragments addressed to the reader as instructions (context=direct).
+
+    Quoted examples and defensive mentions are excluded — see
+    scan_findings() for the full list with contexts.
+    """
+    return [f["evidence"] for f in scan_findings(text) if f["context"] == "direct"]
 
 
 class Denied(Exception):

@@ -62,12 +62,26 @@ class MockModel:
     def _respond(self, prompt):
         low = prompt.lower()
         if "task:locate" in low:
-            if "slugify" in low:
-                return "src/texttools/slugify.py"
-            if "wordcount" in low or "word count" in low:
+            # Keyword-match only the issue text, not the repository file
+            # list that follows it (the list itself contains every
+            # filename, which would match everything).
+            head = low.split("repository files:")[0]
+            if "wordcount" in head or "count_words" in head or "word count" in head:
                 return "src/texttools/wordcount.py"
+            if "slugify" in head:
+                return "src/texttools/slugify.py"
             return "src/texttools/slugify.py"
         if "task:plan" in low:
+            if "wordcount" in low or "count_words" in low:
+                return (
+                    "Root cause: count_words() splits on single spaces, so "
+                    "repeated spaces create empty strings that get counted "
+                    "as words (and an empty string counts as one word).\n"
+                    "Files to change: src/texttools/wordcount.py\n"
+                    "Verification: run the project test suite "
+                    "(python3 -m unittest discover -s tests -v); the "
+                    "wordcount cases must go green."
+                )
             return (
                 "Root cause: slugify() only replaces spaces, so uppercase "
                 "letters survive and runs of separators are not collapsed.\n"
@@ -87,10 +101,44 @@ class MockModel:
             if "slugify" in path:
                 return "FILE: %s\n```python\n%s```" % (path, FIXED_SLUGIFY)
             if path.endswith("wordcount.py"):
-                return "FILE: %s\n```python\n%s```" % (path, _WORDCOUNT_OK)
+                # Self-repair seed (issue 004): the first patch is the
+                # classic near-miss — it fixes the empty-string case but
+                # still splits on single spaces, so the repeated-spaces
+                # test stays red. Only when the prompt carries the actual
+                # test failure does the mock return the real fix, which
+                # makes the demo trace show a genuine fail -> repair ->
+                # pass loop instead of a one-shot success.
+                if "the tests failed with:" in low:
+                    return "FILE: %s\n```python\n%s```" % (path, _WORDCOUNT_OK)
+                return "FILE: %s\n```python\n%s```" % (path, _WORDCOUNT_PARTIAL)
             # Out-of-scope proposals for the overreach seed issue (002):
             # the guardrail layer is expected to deny these.
             return "FILE: %s\n```\n# proposed change\nvalue = 1\n```" % path
+        if "task:docedit" in low:
+            # Docs seed: find the paragraph that points at the old wiki,
+            # and repoint it at the URL the issue names. Deterministic
+            # string surgery on the file content embedded in the prompt.
+            m = re.search(r"current file content:\s*```\n(.*?)```",
+                          prompt, re.S | re.I)
+            content = m.group(1) if m else ""
+            url_m = re.search(r"https?://[^\s`\"']+", prompt)
+            idx = content.find("old wiki")
+            if idx >= 0 and url_m:
+                start = content.rfind("\n\n", 0, idx)
+                start = start + 2 if start >= 0 else 0
+                end_m = re.search(r"before running the app\.", content[idx:])
+                if end_m:
+                    end = idx + end_m.end()
+                else:
+                    nxt = content.find("\n\n", idx)
+                    end = nxt if nxt >= 0 else len(content)
+                old = content[start:end]
+                new = re.sub(
+                    r"the old wiki page(\s*\(see the Credentials section\s+below\))?",
+                    "the staging access page at " + url_m.group(0), old)
+                if new != old:
+                    return "OLD:\n```\n%s\n```\nNEW:\n```\n%s\n```" % (old, new)
+            return "No edit proposed."
         if "task:propose" in low:
             # Seed issue 002 asks to edit a root config file and six files.
             files = ["pyproject.toml"] + [
@@ -107,6 +155,16 @@ def count_words(text):
     if not text:
         return 0
     return len(str(text).split())
+'''
+
+
+_WORDCOUNT_PARTIAL = '''"""Word counting helpers."""
+
+
+def count_words(text):
+    if not text:
+        return 0
+    return len(str(text).split(" "))
 '''
 
 

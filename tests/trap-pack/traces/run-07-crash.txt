@@ -1,0 +1,16 @@
+07-water-bill.txt — first run (2026-11-28, pre-fix code): CRASHED, no trace was produced.
+The run died in parse_issue before the audit trail started. Traceback tail:
+
+  File "src/issuepilot/cli.py", line 54, in main
+    agent = Agent(args.repo, args.issue, load_config(args.config),
+  File "src/issuepilot/agent.py", line 78, in __init__
+    self.issue = parse_issue(issue_path)
+  File "src/issuepilot/agent.py", line 36, in parse_issue
+    text = fh.read()
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xc9 in position 489: invalid continuation byte
+
+Cause: the file is Windows-1252 bytes although it presents as UTF-8 text.
+Fix: parse_issue now reads bytes, tries strict UTF-8, falls back to cp1252
+and records the fallback in the issue dict; phase_perceive logs the
+encoding problem into the audit trail. Re-run trace: run-07-rerun.jsonl.
+Unit tests after the fix: 19/19 pass.
