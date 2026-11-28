@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.pyc
+demo/.issuepilot-runs/
+STOP
+.issuepilot-runs/
