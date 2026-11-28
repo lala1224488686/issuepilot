@@ -295,6 +295,16 @@ material; see `tests/trap-pack/RESULTS.md` (file 18, trace
 edit per issue — multi-file documentation refactors still give up
 cleanly.
 
+## Real-world runs
+
+On 2026-11-28 the agent was run, unmodified, against three real bug
+reports from real public projects (python-dotenv, boltons, cachetools),
+each cloned at the parent of its upstream fix with the remote removed
+so nothing could leave this machine: two reached PR material (one with
+a test-file defect we disclose), one gave up at the patch step after a
+correct plan. Baselines, patches, and the original hash-chained traces
+are in `tests/real-world/REAL_WORLD.md`.
+
 ## Honest limits
 
 - **Issue input is a local file by default.** `--from-github

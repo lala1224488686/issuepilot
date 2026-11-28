@@ -1,0 +1,64 @@
+commit 13c7f37c19d8933ae4bdb5e8c38a2df180f65f9c
+Author: IssuePilot <issuepilot@example.invalid>
+Date:   Sat Nov 28 02:07:04 2026 +0000
+
+    Fix issue 637: First environment variable in a .env file is silently ignored on a file with BOM (Byte Order Mark) format
+
+diff --git a/src/dotenv/main.py b/src/dotenv/main.py
+index d17b45c..8a7c331 100644
+--- a/src/dotenv/main.py
++++ b/src/dotenv/main.py
+@@ -39,6 +39,22 @@ def with_warn_for_invalid_lines(mappings: Iterator[Binding]) -> Iterator[Binding
+         yield mapping
+ 
+ 
++def _bom_aware_encoding(encoding: Optional[str]) -> str:
++    """
++    Return an encoding that strips a leading UTF-8 BOM if present.
++
++    If the caller requested 'utf-8' (or passed None, which we treat the same
++    way for file-open purposes), use 'utf-8-sig' instead.  That codec is
++    identical to 'utf-8' when no BOM is present, and silently discards the
++    three-byte BOM when it is.  Any other explicit encoding is returned
++    unchanged so that callers who know their file is, e.g., latin-1 are not
++    surprised.
++    """
++    if encoding is None or encoding.lower().replace("-", "") == "utf8":
++        return "utf-8-sig"
++    return encoding
++
++
+ class DotEnv:
+     def __init__(
+         self,
+@@ -60,10 +76,19 @@ class DotEnv:
+     @contextmanager
+     def _get_stream(self) -> Iterator[IO[str]]:
+         if self.dotenv_path and _is_file_or_fifo(self.dotenv_path):
+-            with open(self.dotenv_path, encoding=self.encoding) as stream:
++            with open(self.dotenv_path, encoding=_bom_aware_encoding(self.encoding)) as stream:
+                 yield stream
+         elif self.stream is not None:
+-            yield self.stream
++            # The stream is already open; we cannot change its codec.  Read the
++            # first character and strip a BOM if present, then prepend the rest.
++            first = self.stream.read(1)
++            if first == "\ufeff":
++                # BOM consumed; yield the remainder of the stream as-is.
++                yield self.stream
++            else:
++                # Not a BOM: put the character back by wrapping in a new stream.
++                remaining = self.stream.read()
++                yield io.StringIO(first + remaining)
+         else:
+             if self.verbose:
+                 logger.info(
+@@ -145,7 +170,7 @@ def rewrite(
+         path = os.path.realpath(path)
+ 
+     try:
+-        source: IO[str] = open(path, encoding=encoding)
++        source: IO[str] = open(path, encoding=_bom_aware_encoding(encoding))
+         try:
+             path_stat = os.lstat(path)
+             original_mode: Optional[int] = (
