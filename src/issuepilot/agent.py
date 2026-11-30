@@ -181,9 +181,16 @@ class Agent:
         except OSError:
             return self.audit.trace_path
 
-    def _git(self, *args, check=False):
-        proc = subprocess.run(["git", "-C", self.workrepo] + list(args),
-                              capture_output=True, text=True)
+    def _git(self, *args, check=False, timeout=None, env=None):
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
+        try:
+            proc = subprocess.run(["git", "-C", self.workrepo] + list(args),
+                                  capture_output=True, text=True,
+                                  timeout=timeout, env=run_env)
+        except subprocess.TimeoutExpired:
+            raise
         if check and proc.returncode != 0:
             raise RuntimeError("git %s failed: %s" % (args, proc.stderr))
         return proc
@@ -613,14 +620,34 @@ class Agent:
             return "remote exists but no gh/GITHUB_TOKEN; local PR material only"
         try:
             self._git("remote", "add", "origin", remote.stdout.strip())
-            push = self._git("push", "-q", "origin", branch)
+            # Best-effort only: a slow network or credential prompt must
+            # never block the run (README: "failure never blocks the run").
+            # No TTY prompt, hard timeout; on expiry fall back to local
+            # PR material. Override with ISSUEPILOT_PR_TIMEOUT (seconds).
+            try:
+                pr_timeout = int(os.environ.get("ISSUEPILOT_PR_TIMEOUT", "60") or 60)
+            except ValueError:
+                pr_timeout = 60
+            no_prompt = {"GIT_TERMINAL_PROMPT": "0"}
+            try:
+                push = self._git("push", "-q", "origin", branch,
+                                 timeout=pr_timeout, env=no_prompt)
+            except subprocess.TimeoutExpired:
+                return ("branch push timed out after %ds; "
+                        "local PR material only" % pr_timeout)
             if push.returncode != 0:
                 return "branch push failed; local PR material only"
             if shutil.which("gh"):
-                pr = subprocess.run(["gh", "pr", "create", "--title",
-                                     "Fix issue %s" % self.issue["id"],
-                                     "--body-file", os.path.join(self.run_dir, "pr.md")],
-                                    cwd=self.workrepo, capture_output=True, text=True)
+                try:
+                    pr = subprocess.run(
+                        ["gh", "pr", "create", "--title",
+                         "Fix issue %s" % self.issue["id"],
+                         "--body-file", os.path.join(self.run_dir, "pr.md")],
+                        cwd=self.workrepo, capture_output=True, text=True,
+                        timeout=pr_timeout, env={**os.environ, **no_prompt})
+                except subprocess.TimeoutExpired:
+                    return ("branch pushed; gh pr create timed out after %ds"
+                            % pr_timeout)
                 return "gh pr create: %s" % (pr.stdout.strip() or pr.stderr.strip()[:200])
             return "branch pushed; open the PR from the branch on GitHub"
         except Exception as exc:  # never block the run on PR plumbing
